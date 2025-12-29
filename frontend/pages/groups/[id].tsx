@@ -1,0 +1,490 @@
+import { useState, useEffect } from 'react'
+import Head from 'next/head'
+import { useRouter } from 'next/router'
+import { useAuth } from '@/context/AuthContext'
+import useSWR from 'swr'
+import { groupsAPI, leadsAPI, integrationsAPI } from '@/lib/api'
+import DashboardLayout from '@/components/DashboardLayout'
+import LeadsTable from '@/components/LeadsTable'
+import LoadingSpinner from '@/components/LoadingSpinner'
+import {
+  FiUsers,
+  FiSettings,
+  FiTrendingUp,
+  FiExternalLink,
+  FiArrowLeft,
+  FiPower,
+  FiCheckCircle,
+  FiXCircle,
+  FiRefreshCw,
+  FiClock,
+  FiLink
+} from 'react-icons/fi'
+import toast from 'react-hot-toast'
+import Link from 'next/link'
+
+interface Group {
+  id: string
+  name: string
+  facebook_group_id: string
+  is_active: boolean
+  lead_count: number
+  last_lead_at: string | null
+  last_sync_at: string | null
+  questions: any[]
+}
+
+interface LeadsData {
+  leads: any[]
+  total: number
+}
+
+interface SheetsStatus {
+  connected: boolean
+  sheetId?: string
+  sheetName?: string
+}
+
+export default function GroupDetail() {
+  const { user, loading: authLoading } = useAuth()
+  const router = useRouter()
+  const { id } = router.query
+  const [isToggling, setIsToggling] = useState(false)
+  const [isConnectingSheets, setIsConnectingSheets] = useState(false)
+  const [isDisconnectingSheets, setIsDisconnectingSheets] = useState(false)
+
+  // Fetch group details
+  const {
+    data: group,
+    error: groupError,
+    mutate: mutateGroup,
+    isLoading: isLoadingGroup
+  } = useSWR<Group>(
+    id ? `/groups/${id}` : null,
+    () => groupsAPI.getOne(id as string).then((res) => res.data)
+  )
+
+  // Fetch leads for this group
+  const {
+    data: leadsData,
+    error: leadsError,
+    mutate: mutateLeads,
+    isLoading: isLoadingLeads
+  } = useSWR<LeadsData>(
+    id ? `/groups/${id}/leads` : null,
+    () => leadsAPI.getAll({ groupId: id as string }).then((res) => res.data)
+  )
+
+  // Fetch Google Sheets status for this specific group
+  const {
+    data: sheetsStatus,
+    error: sheetsError,
+    mutate: mutateSheetsStatus,
+    isLoading: isLoadingSheets
+  } = useSWR<SheetsStatus>(
+    id ? `/integrations/sheets/${id}` : null,
+    () => integrationsAPI.getSheetsStatus(id as string).then((res) => res.data)
+  )
+
+  // Redirect to login if not authenticated
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.push('/login')
+    }
+  }, [user, authLoading, router])
+
+  // Handle OAuth callback for Sheets connection
+  useEffect(() => {
+    if (router.query.sheets_success === 'true') {
+      toast.success('Google Sheets connected successfully!')
+      mutateSheetsStatus()
+      router.replace(`/groups/${id}`, undefined, { shallow: true })
+    } else if (router.query.sheets_error) {
+      toast.error('Failed to connect Google Sheets')
+      router.replace(`/groups/${id}`, undefined, { shallow: true })
+    }
+  }, [router.query, mutateSheetsStatus, id, router])
+
+  // Toggle group active status
+  const handleToggleGroup = async () => {
+    if (!group || isToggling) return
+
+    setIsToggling(true)
+    try {
+      await groupsAPI.toggle(group.id)
+      await mutateGroup()
+      toast.success(`Group ${group.is_active ? 'deactivated' : 'activated'} successfully`)
+    } catch (error) {
+      toast.error('Failed to toggle group status')
+    } finally {
+      setIsToggling(false)
+    }
+  }
+
+  // Connect Google Sheets for this group
+  const handleConnectSheets = async () => {
+    if (isConnectingSheets) return
+
+    setIsConnectingSheets(true)
+    try {
+      const response = await integrationsAPI.getSheetsAuthUrl(id as string)
+      window.location.href = response.data.authUrl
+    } catch (error) {
+      toast.error('Failed to start Google Sheets connection')
+      setIsConnectingSheets(false)
+    }
+  }
+
+  // Disconnect Google Sheets for this group
+  const handleDisconnectSheets = async () => {
+    if (isDisconnectingSheets) return
+
+    if (!confirm('Are you sure you want to disconnect Google Sheets for this group?')) {
+      return
+    }
+
+    setIsDisconnectingSheets(true)
+    try {
+      await integrationsAPI.disconnectSheets(id as string)
+      await mutateSheetsStatus()
+      toast.success('Google Sheets disconnected successfully')
+    } catch (error) {
+      toast.error('Failed to disconnect Google Sheets')
+    } finally {
+      setIsDisconnectingSheets(false)
+    }
+  }
+
+  // Format date for display
+  const formatDate = (dateString: string | null) => {
+    if (!dateString) return 'Never'
+    const date = new Date(dateString)
+    return date.toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  }
+
+  // Loading state for auth
+  if (authLoading || !user) {
+    return (
+      <DashboardLayout>
+        <LoadingSpinner fullScreen={false} />
+      </DashboardLayout>
+    )
+  }
+
+  // Error state
+  if (groupError) {
+    return (
+      <DashboardLayout>
+        <div className="text-center py-12">
+          <FiXCircle className="w-16 h-16 text-red-500 mx-auto mb-4" />
+          <h2 className="text-2xl font-bold text-gray-900 mb-2">Error Loading Group</h2>
+          <p className="text-gray-600 mb-6">
+            {groupError.response?.status === 404
+              ? 'This group could not be found.'
+              : 'An error occurred while loading the group.'}
+          </p>
+          <Link href="/groups" className="btn btn-primary">
+            Back to Groups
+          </Link>
+        </div>
+      </DashboardLayout>
+    )
+  }
+
+  // Loading state for group data
+  if (isLoadingGroup || !group) {
+    return (
+      <DashboardLayout>
+        <LoadingSpinner fullScreen={false} text="Loading group details..." />
+      </DashboardLayout>
+    )
+  }
+
+  return (
+    <>
+      <Head>
+        <title>{group.name} - Group Lead Collector</title>
+      </Head>
+
+      <DashboardLayout>
+        <div className="space-y-6">
+          {/* Back Navigation */}
+          <Link
+            href="/groups"
+            className="text-primary-600 hover:text-primary-700 inline-flex items-center gap-2"
+          >
+            <FiArrowLeft className="w-4 h-4" />
+            Back to Groups
+          </Link>
+
+          {/* Group Header */}
+          <div className="card">
+            <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+              <div className="flex-1">
+                <div className="flex items-center gap-3 mb-2">
+                  <h1 className="text-3xl font-bold text-gray-900">{group.name}</h1>
+                  <span
+                    className={`px-3 py-1 text-sm font-medium rounded-full ${
+                      group.is_active
+                        ? 'bg-green-100 text-green-800'
+                        : 'bg-gray-100 text-gray-800'
+                    }`}
+                  >
+                    {group.is_active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
+                <p className="text-gray-600">Facebook Group ID: {group.facebook_group_id}</p>
+              </div>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  onClick={handleToggleGroup}
+                  disabled={isToggling}
+                  className={`btn flex items-center gap-2 ${
+                    group.is_active
+                      ? 'bg-orange-100 text-orange-700 hover:bg-orange-200'
+                      : 'bg-green-100 text-green-700 hover:bg-green-200'
+                  }`}
+                >
+                  {isToggling ? (
+                    <FiRefreshCw className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <FiPower className="w-5 h-5" />
+                  )}
+                  {group.is_active ? 'Deactivate' : 'Activate'}
+                </button>
+                <a
+                  href={`https://www.facebook.com/groups/${group.facebook_group_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary flex items-center gap-2"
+                >
+                  <FiExternalLink className="w-5 h-5" />
+                  Open on Facebook
+                </a>
+              </div>
+            </div>
+
+            {/* Group Info Stats */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6 pt-6 border-t border-gray-200">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-primary-100 rounded-lg flex items-center justify-center">
+                  <FiUsers className="w-5 h-5 text-primary-600" />
+                </div>
+                <div>
+                  <p className="text-sm text-gray-600">Total Leads</p>
+                  <p className="text-xl font-bold text-gray-900">{group.lead_count || 0}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
+                  <FiTrendingUp className="w-5 h-5 text-blue-600" />
+                </div>
+                <div>
+                  <p className="text-sm text-gray-600">Status</p>
+                  <p className="text-xl font-bold text-gray-900">
+                    {group.is_active ? 'Collecting' : 'Paused'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
+                  <FiClock className="w-5 h-5 text-green-600" />
+                </div>
+                <div>
+                  <p className="text-sm text-gray-600">Last Lead</p>
+                  <p className="text-sm font-semibold text-gray-900">
+                    {formatDate(group.last_lead_at)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-purple-100 rounded-lg flex items-center justify-center">
+                  <FiRefreshCw className="w-5 h-5 text-purple-600" />
+                </div>
+                <div>
+                  <p className="text-sm text-gray-600">Last Sync</p>
+                  <p className="text-sm font-semibold text-gray-900">
+                    {formatDate(group.last_sync_at)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Google Sheets Integration Section */}
+          <div className="card">
+            <div className="flex items-start justify-between">
+              <div className="flex items-start gap-4">
+                <div className="w-12 h-12 bg-green-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                  <svg
+                    className="w-6 h-6 text-green-600"
+                    fill="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6z" />
+                    <path d="M14 2v6h6" />
+                    <path d="M8 13h8" />
+                    <path d="M8 17h8" />
+                    <path d="M8 9h2" />
+                  </svg>
+                </div>
+                <div className="flex-1">
+                  <div className="flex items-center gap-3 mb-2">
+                    <h2 className="text-xl font-bold text-gray-900">Google Sheets</h2>
+                    {isLoadingSheets ? (
+                      <span className="flex items-center text-gray-500 text-sm">
+                        <FiRefreshCw className="mr-1 animate-spin" />
+                        Loading...
+                      </span>
+                    ) : sheetsStatus?.connected ? (
+                      <span className="flex items-center text-green-600 text-sm">
+                        <FiCheckCircle className="mr-1" />
+                        Connected
+                      </span>
+                    ) : (
+                      <span className="flex items-center text-gray-500 text-sm">
+                        <FiXCircle className="mr-1" />
+                        Not connected
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-gray-600 mb-4">
+                    Automatically sync leads from this group to Google Sheets in real-time.
+                  </p>
+
+                  {sheetsStatus?.connected && sheetsStatus.sheetId && (
+                    <div className="bg-gray-50 p-4 rounded-lg mb-4">
+                      <p className="text-sm text-gray-700 mb-2">
+                        <strong>Connected Sheet:</strong> {sheetsStatus.sheetName || 'Untitled'}
+                      </p>
+                      <a
+                        href={`https://docs.google.com/spreadsheets/d/${sheetsStatus.sheetId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary-600 hover:text-primary-700 text-sm inline-flex items-center"
+                      >
+                        <FiLink className="mr-1" />
+                        Open in Google Sheets
+                        <FiExternalLink className="ml-1 w-3 h-3" />
+                      </a>
+                    </div>
+                  )}
+
+                  <div className="flex gap-3">
+                    {sheetsStatus?.connected ? (
+                      <button
+                        onClick={handleDisconnectSheets}
+                        disabled={isDisconnectingSheets}
+                        className="btn text-red-600 hover:bg-red-50 border border-red-200 flex items-center gap-2"
+                      >
+                        {isDisconnectingSheets ? (
+                          <FiRefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <FiXCircle className="w-4 h-4" />
+                        )}
+                        Disconnect
+                      </button>
+                    ) : (
+                      <button
+                        onClick={handleConnectSheets}
+                        disabled={isConnectingSheets}
+                        className="btn btn-primary flex items-center gap-2"
+                      >
+                        {isConnectingSheets ? (
+                          <FiRefreshCw className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <FiLink className="w-4 h-4" />
+                        )}
+                        Connect Google Sheets
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Leads Table */}
+          <div className="card">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-2xl font-bold text-gray-900">Leads</h2>
+              <button
+                onClick={() => mutateLeads()}
+                className="btn btn-secondary text-sm flex items-center gap-2"
+              >
+                <FiRefreshCw className="w-4 h-4" />
+                Refresh
+              </button>
+            </div>
+
+            {isLoadingLeads ? (
+              <LoadingSpinner fullScreen={false} text="Loading leads..." />
+            ) : leadsError ? (
+              <div className="text-center py-8">
+                <FiXCircle className="w-12 h-12 text-red-400 mx-auto mb-3" />
+                <p className="text-gray-600">Failed to load leads. Please try again.</p>
+                <button
+                  onClick={() => mutateLeads()}
+                  className="btn btn-secondary mt-4"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : leadsData ? (
+              <LeadsTable
+                leads={leadsData.leads}
+                total={leadsData.total}
+                onRefresh={() => mutateLeads()}
+              />
+            ) : (
+              <div className="text-center py-8">
+                <FiUsers className="w-12 h-12 text-gray-400 mx-auto mb-3" />
+                <p className="text-gray-600">No leads captured yet for this group.</p>
+              </div>
+            )}
+          </div>
+
+          {/* Question Mappings */}
+          {group.questions && group.questions.length > 0 && (
+            <div className="card">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-xl font-bold text-gray-900">Question Mappings</h2>
+                <Link
+                  href={`/groups/${id}/settings`}
+                  className="btn btn-secondary text-sm flex items-center gap-2"
+                >
+                  <FiSettings className="w-4 h-4" />
+                  Edit Mappings
+                </Link>
+              </div>
+              <div className="space-y-2">
+                {group.questions.map((q: any, index: number) => (
+                  <div
+                    key={q.id || index}
+                    className="flex items-center justify-between p-3 bg-gray-50 rounded-lg"
+                  >
+                    <div>
+                      <p className="font-medium text-gray-900">{q.question_text}</p>
+                      <p className="text-sm text-gray-500">
+                        Field: <span className="font-mono">{q.field_name}</span>
+                      </p>
+                    </div>
+                    <span className="text-sm text-gray-500 bg-white px-2 py-1 rounded">
+                      #{index + 1}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </DashboardLayout>
+    </>
+  )
+}

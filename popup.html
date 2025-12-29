@@ -1,0 +1,164 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Group Lead Collector</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <img src="icons/icon48.png" alt="Logo" class="logo">
+      <h1>Group Lead Collector</h1>
+      <button id="refresh-btn" class="btn-icon" title="Refresh">
+        <span class="refresh-icon">R</span>
+      </button>
+    </header>
+
+    <!-- Loading State -->
+    <div id="loading-state" class="section loading-section">
+      <div class="loading-spinner"></div>
+      <p class="loading-text">Checking authentication...</p>
+    </div>
+
+    <!-- Error State -->
+    <div id="error-state" class="section error-section" style="display: none;">
+      <div class="error-icon">!</div>
+      <p id="error-message" class="error-text">Something went wrong</p>
+      <button id="retry-btn" class="btn btn-secondary">Try Again</button>
+    </div>
+
+    <!-- Logged Out State - Auth Forms -->
+    <div id="logged-out" class="section" style="display: none;">
+      <!-- Auth Tabs -->
+      <div class="auth-tabs">
+        <button id="login-tab" class="auth-tab active">Sign In</button>
+        <button id="signup-tab" class="auth-tab">Sign Up</button>
+      </div>
+
+      <!-- Login Form -->
+      <div id="login-form" class="auth-form">
+        <div class="form-group">
+          <label for="login-email">Email</label>
+          <input type="email" id="login-email" placeholder="Enter your email" autocomplete="email">
+        </div>
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <input type="password" id="login-password" placeholder="Enter your password" autocomplete="current-password">
+        </div>
+        <div id="login-error" class="form-error"></div>
+        <button id="login-submit-btn" class="btn btn-primary btn-block">Sign In</button>
+      </div>
+
+      <!-- Signup Form -->
+      <div id="signup-form" class="auth-form" style="display: none;">
+        <div class="form-group">
+          <label for="signup-name">Full Name</label>
+          <input type="text" id="signup-name" placeholder="Enter your name" autocomplete="name">
+        </div>
+        <div class="form-group">
+          <label for="signup-email">Email</label>
+          <input type="email" id="signup-email" placeholder="Enter your email" autocomplete="email">
+        </div>
+        <div class="form-group">
+          <label for="signup-password">Password</label>
+          <input type="password" id="signup-password" placeholder="Create a password (min 8 chars)" autocomplete="new-password">
+        </div>
+        <div class="form-group">
+          <label for="signup-confirm">Confirm Password</label>
+          <input type="password" id="signup-confirm" placeholder="Confirm your password" autocomplete="new-password">
+        </div>
+        <div id="signup-error" class="form-error"></div>
+        <button id="signup-submit-btn" class="btn btn-primary btn-block">Create Account</button>
+      </div>
+
+      <!-- Features List (shown below forms) -->
+      <div class="auth-features">
+        <p class="features-title">What you'll get:</p>
+        <ul class="feature-list">
+          <li>Auto-capture member questions</li>
+          <li>Sync to Google Sheets</li>
+          <li>Export to CRM</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Logged In State -->
+    <div id="logged-in" class="section" style="display: none;">
+      <div class="user-info">
+        <div class="user-details">
+          <span id="user-name" class="user-name">User</span>
+          <span id="user-email" class="user-email"></span>
+        </div>
+        <button id="logout-btn" class="btn-link">Logout</button>
+      </div>
+    </div>
+
+    <!-- Stats Section -->
+    <div id="stats-section" class="section" style="display: none;">
+      <div class="section-header">
+        <h3>Quick Stats</h3>
+        <div id="collection-status" class="collection-status">
+          <span class="status-indicator status-active"></span>
+          <span>Collecting</span>
+        </div>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-value" id="leads-today">-</div>
+          <div class="stat-label">Today</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value" id="leads-week">-</div>
+          <div class="stat-label">This Week</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-value" id="leads-month">-</div>
+          <div class="stat-label">This Month</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Groups Section -->
+    <div id="groups-section" class="section" style="display: none;">
+      <h3>Connected Groups</h3>
+      <div id="groups-list">
+        <p class="text-muted">No groups connected yet</p>
+      </div>
+      <button id="connect-group-btn" class="btn btn-secondary btn-small">Connect Facebook Group</button>
+    </div>
+
+    <!-- Sheets Section -->
+    <div id="sheets-section" class="section" style="display: none;">
+      <h3>Google Sheets</h3>
+      <div id="sheets-connected" style="display: none;">
+        <div class="connection-status">
+          <span class="icon connected-icon">Y</span>
+          <span id="sheet-name"></span>
+        </div>
+        <button id="change-sheet-btn" class="btn-link">Change Sheet</button>
+      </div>
+      <div id="sheets-disconnected">
+        <p class="text-muted">Connect Google Sheets to sync leads automatically</p>
+        <button id="connect-sheets-btn" class="btn btn-secondary btn-small">Connect Google Sheets</button>
+      </div>
+    </div>
+
+    <!-- Actions Section -->
+    <div id="actions-section" class="section" style="display: none;">
+      <button id="open-dashboard-btn" class="btn btn-primary btn-block">Open Dashboard</button>
+      <button id="scan-page-btn" class="btn btn-secondary btn-block">Scan Current Page</button>
+      <button id="toggle-collection-btn" class="btn btn-warning btn-block btn-small">Pause Collection</button>
+    </div>
+
+    <footer>
+      <a href="http://localhost:3000/help" target="_blank">Help</a>
+      <span>|</span>
+      <a href="http://localhost:3000/settings" target="_blank">Settings</a>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

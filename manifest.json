@@ -1,0 +1,69 @@
+{
+  "manifest_version": 3,
+  "name": "Group Lead Collector",
+  "version": "1.0.1",
+  "description": "Automatically capture and organize Facebook Group join-question data",
+  "permissions": [
+    "storage",
+    "identity",
+    "tabs",
+    "cookies",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://*.facebook.com/*",
+    "https://www.facebook.com/*",
+    "http://localhost:3000/*",
+    "http://localhost:5000/*",
+    "https://api.groupleadcollector.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.facebook.com/groups/*",
+        "https://www.facebook.com/groups/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost:3000/extension-auth*",
+        "http://localhost:3000/extension-auth"
+      ],
+      "js": ["extension-auth.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["config.js"],
+      "matches": ["https://*.facebook.com/*"]
+    }
+  ]
+}
+
+
+
+
+
+

@@ -1,0 +1,36 @@
+{
+  "name": "group-lead-collector",
+  "version": "1.0.0",
+  "description": "Automatically capture and organize Facebook Group join-question data",
+  "scripts": {
+    "backend:dev": "cd backend && npm run dev",
+    "backend:start": "cd backend && npm start",
+    "frontend:dev": "cd frontend && npm run dev",
+    "frontend:build": "cd frontend && npm run build",
+    "frontend:start": "cd frontend && npm start",
+    "install:all": "npm install && cd backend && npm install && cd ../frontend && npm install",
+    "dev": "concurrently \"npm run backend:dev\" \"npm run frontend:dev\"",
+    "setup": "node scripts/setup.js"
+  },
+  "keywords": [
+    "facebook",
+    "groups",
+    "lead-capture",
+    "chrome-extension",
+    "automation"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "concurrently": "^8.2.2"
+  }
+}
+
+
+
+
+
+
+
+
+
