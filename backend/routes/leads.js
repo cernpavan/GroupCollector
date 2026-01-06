@@ -11,9 +11,9 @@ router.get('/', authenticateToken, async (req, res) => {
     const userId = req.user.userId;
 
     let query = `
-      SELECT l.*, g.name as group_name 
-      FROM leads l 
-      JOIN groups g ON l.group_id = g.id 
+      SELECT l.*, l.email, g.name as group_name
+      FROM leads l
+      JOIN groups g ON l.group_id = g.id
       WHERE l.user_id = $1
     `;
     const params = [userId];
@@ -73,9 +73,18 @@ router.post('/', [
   body('groupId').notEmpty(),
   body('questions').isArray()
 ], async (req, res) => {
+  // Log incoming POST request for debugging
+  console.log('POST /api/leads received:', {
+    origin: req.get('origin'),
+    hasAuth: !!req.get('authorization'),
+    userId: req.user?.userId,
+    bodyKeys: Object.keys(req.body || {})
+  });
+
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      console.log('Validation errors:', errors.array());
       return res.status(400).json({ errors: errors.array() });
     }
 
@@ -83,6 +92,7 @@ router.post('/', [
     const {
       facebookProfileId,
       name,
+      email,
       profileUrl,
       groupId,
       groupName,
@@ -156,15 +166,16 @@ router.post('/', [
 
     // Insert lead
     const result = await db.query(
-      `INSERT INTO leads 
-       (user_id, group_id, facebook_profile_id, name, profile_url, answers, captured_at) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7) 
+      `INSERT INTO leads
+       (user_id, group_id, facebook_profile_id, name, email, profile_url, answers, captured_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        RETURNING *`,
       [
         userId,
         actualGroupId,
         facebookProfileId,
         name,
+        email || null,
         profileUrl,
         JSON.stringify(answers),
         timestamp || new Date().toISOString()
@@ -209,8 +220,9 @@ router.get('/export', authenticateToken, async (req, res) => {
     const { groupId, startDate, endDate } = req.query;
 
     let query = `
-      SELECT 
+      SELECT
         l.name,
+        l.email,
         l.facebook_profile_id,
         l.profile_url,
         g.name as group_name,
@@ -270,8 +282,8 @@ function convertToCSV(data) {
     }
   });
 
-  // Build CSV header
-  const headers = ['Name', 'Facebook Profile ID', 'Profile URL', 'Group Name', 'Captured At'];
+  // Build CSV header - Email column added after Name
+  const headers = ['Name', 'Email', 'Facebook Profile ID', 'Profile URL', 'Group Name', 'Captured At'];
   answerKeys.forEach(key => {
     headers.push(`Question: ${key}`);
     headers.push(`Answer: ${key}`);
@@ -283,6 +295,7 @@ function convertToCSV(data) {
   data.forEach(row => {
     const values = [
       escapeCSV(row.name),
+      escapeCSV(row.email),
       escapeCSV(row.facebook_profile_id),
       escapeCSV(row.profile_url),
       escapeCSV(row.group_name),

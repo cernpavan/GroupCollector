@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import Head from 'next/head'
 import { useRouter } from 'next/router'
 import { useAuth } from '@/context/AuthContext'
@@ -6,6 +6,7 @@ import useSWR from 'swr'
 import { groupsAPI, leadsAPI, integrationsAPI } from '@/lib/api'
 import DashboardLayout from '@/components/DashboardLayout'
 import LeadsTable from '@/components/LeadsTable'
+import LeadsChart from '@/components/LeadsChart'
 import LoadingSpinner from '@/components/LoadingSpinner'
 import {
   FiUsers,
@@ -18,10 +19,23 @@ import {
   FiXCircle,
   FiRefreshCw,
   FiClock,
-  FiLink
+  FiLink,
+  FiDownload,
+  FiFilter,
+  FiCalendar,
+  FiMail,
+  FiBarChart2
 } from 'react-icons/fi'
 import toast from 'react-hot-toast'
 import Link from 'next/link'
+import {
+  startOfDay,
+  startOfWeek,
+  startOfMonth,
+  isAfter,
+  parseISO,
+  format
+} from 'date-fns'
 
 interface Group {
   id: string
@@ -34,8 +48,20 @@ interface Group {
   questions: any[]
 }
 
+interface Lead {
+  id: string
+  name: string
+  email: string | null
+  facebook_profile_id: string
+  profile_url: string
+  group_name: string
+  answers: any
+  captured_at: string
+  synced_to_sheets: boolean
+}
+
 interface LeadsData {
-  leads: any[]
+  leads: Lead[]
   total: number
 }
 
@@ -45,6 +71,8 @@ interface SheetsStatus {
   sheetName?: string
 }
 
+type DateFilter = 'all' | 'today' | 'week' | 'month'
+
 export default function GroupDetail() {
   const { user, loading: authLoading } = useAuth()
   const router = useRouter()
@@ -52,6 +80,8 @@ export default function GroupDetail() {
   const [isToggling, setIsToggling] = useState(false)
   const [isConnectingSheets, setIsConnectingSheets] = useState(false)
   const [isDisconnectingSheets, setIsDisconnectingSheets] = useState(false)
+  const [dateFilter, setDateFilter] = useState<DateFilter>('all')
+  const [isExporting, setIsExporting] = useState(false)
 
   // Fetch group details
   const {
@@ -85,6 +115,79 @@ export default function GroupDetail() {
     id ? `/integrations/sheets/${id}` : null,
     () => integrationsAPI.getSheetsStatus(id as string).then((res) => res.data)
   )
+
+  // Filter leads by date
+  const filteredLeads = useMemo(() => {
+    if (!leadsData?.leads) return []
+
+    const now = new Date()
+    const todayStart = startOfDay(now)
+    const weekStart = startOfWeek(now, { weekStartsOn: 1 })
+    const monthStart = startOfMonth(now)
+
+    return leadsData.leads.filter((lead) => {
+      const leadDate = parseISO(lead.captured_at)
+
+      switch (dateFilter) {
+        case 'today':
+          return isAfter(leadDate, todayStart) || leadDate.getTime() === todayStart.getTime()
+        case 'week':
+          return isAfter(leadDate, weekStart) || leadDate.getTime() === weekStart.getTime()
+        case 'month':
+          return isAfter(leadDate, monthStart) || leadDate.getTime() === monthStart.getTime()
+        default:
+          return true
+      }
+    })
+  }, [leadsData?.leads, dateFilter])
+
+  // Calculate insights
+  const insights = useMemo(() => {
+    if (!leadsData?.leads) {
+      return {
+        total: 0,
+        today: 0,
+        thisWeek: 0,
+        thisMonth: 0,
+        withEmail: 0,
+        emailRate: 0
+      }
+    }
+
+    const now = new Date()
+    const todayStart = startOfDay(now)
+    const weekStart = startOfWeek(now, { weekStartsOn: 1 })
+    const monthStart = startOfMonth(now)
+
+    const today = leadsData.leads.filter((lead) => {
+      const leadDate = parseISO(lead.captured_at)
+      return isAfter(leadDate, todayStart) || leadDate.getTime() === todayStart.getTime()
+    }).length
+
+    const thisWeek = leadsData.leads.filter((lead) => {
+      const leadDate = parseISO(lead.captured_at)
+      return isAfter(leadDate, weekStart) || leadDate.getTime() === weekStart.getTime()
+    }).length
+
+    const thisMonth = leadsData.leads.filter((lead) => {
+      const leadDate = parseISO(lead.captured_at)
+      return isAfter(leadDate, monthStart) || leadDate.getTime() === monthStart.getTime()
+    }).length
+
+    const withEmail = leadsData.leads.filter((lead) => lead.email).length
+    const emailRate = leadsData.leads.length > 0
+      ? Math.round((withEmail / leadsData.leads.length) * 100)
+      : 0
+
+    return {
+      total: leadsData.leads.length,
+      today,
+      thisWeek,
+      thisMonth,
+      withEmail,
+      emailRate
+    }
+  }, [leadsData?.leads])
 
   // Redirect to login if not authenticated
   useEffect(() => {
@@ -152,6 +255,41 @@ export default function GroupDetail() {
       toast.error('Failed to disconnect Google Sheets')
     } finally {
       setIsDisconnectingSheets(false)
+    }
+  }
+
+  // Export leads
+  const handleExport = async (filter: DateFilter) => {
+    setIsExporting(true)
+    try {
+      const params: any = { groupId: id }
+
+      // Calculate date range based on filter
+      const now = new Date()
+      if (filter === 'today') {
+        params.startDate = format(startOfDay(now), 'yyyy-MM-dd')
+      } else if (filter === 'week') {
+        params.startDate = format(startOfWeek(now, { weekStartsOn: 1 }), 'yyyy-MM-dd')
+      } else if (filter === 'month') {
+        params.startDate = format(startOfMonth(now), 'yyyy-MM-dd')
+      }
+
+      const response = await leadsAPI.export(params)
+      const url = window.URL.createObjectURL(new Blob([response.data]))
+      const link = document.createElement('a')
+      link.href = url
+
+      const filterLabel = filter === 'all' ? 'all' : filter
+      link.setAttribute('download', `leads-${group?.name || 'group'}-${filterLabel}-${Date.now()}.csv`)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+
+      toast.success('Leads exported successfully!')
+    } catch (error) {
+      toast.error('Failed to export leads')
+    } finally {
+      setIsExporting(false)
     }
   }
 
@@ -269,53 +407,89 @@ export default function GroupDetail() {
                 </a>
               </div>
             </div>
+          </div>
 
-            {/* Group Info Stats */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-6 pt-6 border-t border-gray-200">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 bg-primary-100 rounded-lg flex items-center justify-center">
-                  <FiUsers className="w-5 h-5 text-primary-600" />
-                </div>
-                <div>
-                  <p className="text-sm text-gray-600">Total Leads</p>
-                  <p className="text-xl font-bold text-gray-900">{group.lead_count || 0}</p>
-                </div>
-              </div>
+          {/* Insights Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+            <div className="card p-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
-                  <FiTrendingUp className="w-5 h-5 text-blue-600" />
+                  <FiUsers className="w-5 h-5 text-blue-600" />
                 </div>
                 <div>
-                  <p className="text-sm text-gray-600">Status</p>
-                  <p className="text-xl font-bold text-gray-900">
-                    {group.is_active ? 'Collecting' : 'Paused'}
-                  </p>
+                  <p className="text-xs text-gray-500 uppercase">Total</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.total}</p>
                 </div>
               </div>
+            </div>
+            <div className="card p-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 bg-green-100 rounded-lg flex items-center justify-center">
-                  <FiClock className="w-5 h-5 text-green-600" />
+                  <FiCalendar className="w-5 h-5 text-green-600" />
                 </div>
                 <div>
-                  <p className="text-sm text-gray-600">Last Lead</p>
-                  <p className="text-sm font-semibold text-gray-900">
-                    {formatDate(group.last_lead_at)}
-                  </p>
+                  <p className="text-xs text-gray-500 uppercase">Today</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.today}</p>
                 </div>
               </div>
+            </div>
+            <div className="card p-4">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 bg-purple-100 rounded-lg flex items-center justify-center">
-                  <FiRefreshCw className="w-5 h-5 text-purple-600" />
+                  <FiTrendingUp className="w-5 h-5 text-purple-600" />
                 </div>
                 <div>
-                  <p className="text-sm text-gray-600">Last Sync</p>
-                  <p className="text-sm font-semibold text-gray-900">
-                    {formatDate(group.last_sync_at)}
-                  </p>
+                  <p className="text-xs text-gray-500 uppercase">This Week</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.thisWeek}</p>
+                </div>
+              </div>
+            </div>
+            <div className="card p-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-orange-100 rounded-lg flex items-center justify-center">
+                  <FiBarChart2 className="w-5 h-5 text-orange-600" />
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500 uppercase">This Month</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.thisMonth}</p>
+                </div>
+              </div>
+            </div>
+            <div className="card p-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-teal-100 rounded-lg flex items-center justify-center">
+                  <FiMail className="w-5 h-5 text-teal-600" />
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500 uppercase">With Email</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.withEmail}</p>
+                </div>
+              </div>
+            </div>
+            <div className="card p-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-indigo-100 rounded-lg flex items-center justify-center">
+                  <FiCheckCircle className="w-5 h-5 text-indigo-600" />
+                </div>
+                <div>
+                  <p className="text-xs text-gray-500 uppercase">Email Rate</p>
+                  <p className="text-xl font-bold text-gray-900">{insights.emailRate}%</p>
                 </div>
               </div>
             </div>
           </div>
+
+          {/* Chart Section */}
+          {leadsData?.leads && leadsData.leads.length > 0 && (
+            <div className="card">
+              <LeadsChart
+                leads={leadsData.leads}
+                days={7}
+                chartType="bar"
+                title="Leads Captured (Last 7 Days)"
+              />
+            </div>
+          )}
 
           {/* Google Sheets Integration Section */}
           <div className="card">
@@ -410,18 +584,104 @@ export default function GroupDetail() {
             </div>
           </div>
 
-          {/* Leads Table */}
+          {/* Leads Table with Filters */}
           <div className="card">
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 mb-6">
               <h2 className="text-2xl font-bold text-gray-900">Leads</h2>
-              <button
-                onClick={() => mutateLeads()}
-                className="btn btn-secondary text-sm flex items-center gap-2"
-              >
-                <FiRefreshCw className="w-4 h-4" />
-                Refresh
-              </button>
+
+              <div className="flex flex-wrap gap-3">
+                {/* Date Filter */}
+                <div className="flex items-center gap-2">
+                  <FiFilter className="w-4 h-4 text-gray-500" />
+                  <select
+                    value={dateFilter}
+                    onChange={(e) => setDateFilter(e.target.value as DateFilter)}
+                    className="input py-2"
+                  >
+                    <option value="all">All Time</option>
+                    <option value="today">Today</option>
+                    <option value="week">This Week</option>
+                    <option value="month">This Month</option>
+                  </select>
+                </div>
+
+                {/* Export Dropdown */}
+                <div className="relative group">
+                  <button
+                    disabled={isExporting}
+                    className="btn btn-secondary flex items-center gap-2"
+                  >
+                    {isExporting ? (
+                      <FiRefreshCw className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FiDownload className="w-4 h-4" />
+                    )}
+                    Export CSV
+                  </button>
+                  <div className="absolute right-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-10 hidden group-hover:block">
+                    <button
+                      onClick={() => handleExport('today')}
+                      className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+                    >
+                      <FiCalendar className="w-4 h-4" />
+                      Today's Leads
+                    </button>
+                    <button
+                      onClick={() => handleExport('week')}
+                      className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+                    >
+                      <FiCalendar className="w-4 h-4" />
+                      This Week
+                    </button>
+                    <button
+                      onClick={() => handleExport('month')}
+                      className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+                    >
+                      <FiCalendar className="w-4 h-4" />
+                      This Month
+                    </button>
+                    <hr className="my-1" />
+                    <button
+                      onClick={() => handleExport('all')}
+                      className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
+                    >
+                      <FiDownload className="w-4 h-4" />
+                      All Leads
+                    </button>
+                  </div>
+                </div>
+
+                {/* Refresh Button */}
+                <button
+                  onClick={() => mutateLeads()}
+                  className="btn btn-secondary text-sm flex items-center gap-2"
+                >
+                  <FiRefreshCw className="w-4 h-4" />
+                  Refresh
+                </button>
+              </div>
             </div>
+
+            {/* Filter Info */}
+            {dateFilter !== 'all' && (
+              <div className="mb-4 p-3 bg-blue-50 rounded-lg flex items-center justify-between">
+                <span className="text-sm text-blue-700">
+                  Showing leads from{' '}
+                  <strong>
+                    {dateFilter === 'today' && 'today'}
+                    {dateFilter === 'week' && 'this week'}
+                    {dateFilter === 'month' && 'this month'}
+                  </strong>
+                  {' '}({filteredLeads.length} leads)
+                </span>
+                <button
+                  onClick={() => setDateFilter('all')}
+                  className="text-sm text-blue-600 hover:text-blue-800"
+                >
+                  Clear filter
+                </button>
+              </div>
+            )}
 
             {isLoadingLeads ? (
               <LoadingSpinner fullScreen={false} text="Loading leads..." />
@@ -436,16 +696,21 @@ export default function GroupDetail() {
                   Retry
                 </button>
               </div>
-            ) : leadsData ? (
+            ) : filteredLeads.length > 0 ? (
               <LeadsTable
-                leads={leadsData.leads}
-                total={leadsData.total}
+                leads={filteredLeads}
+                total={leadsData?.total || 0}
                 onRefresh={() => mutateLeads()}
+                showGroupColumn={false}
               />
             ) : (
               <div className="text-center py-8">
                 <FiUsers className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-                <p className="text-gray-600">No leads captured yet for this group.</p>
+                <p className="text-gray-600">
+                  {dateFilter === 'all'
+                    ? 'No leads captured yet for this group.'
+                    : `No leads captured ${dateFilter === 'today' ? 'today' : dateFilter === 'week' ? 'this week' : 'this month'}.`}
+                </p>
               </div>
             )}
           </div>

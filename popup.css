@@ -744,3 +744,35 @@ footer span {
   font-size: 12px;
   padding: 4px 0;
 }
+
+/* Debug Section */
+.debug-output {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 11px;
+  padding: 10px;
+  border-radius: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.debug-output .debug-success {
+  color: #4ec9b0;
+}
+
+.debug-output .debug-error {
+  color: #f48771;
+}
+
+.debug-output .debug-info {
+  color: #9cdcfe;
+}
+
+#debug-section .btn {
+  margin-right: 6px;
+  margin-bottom: 6px;
+}

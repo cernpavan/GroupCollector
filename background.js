@@ -4,10 +4,40 @@
 const FRONTEND_URL = 'http://localhost:3000';
 const API_BASE_URL = 'http://localhost:5000/api';
 
+// Global error handler to prevent service worker crashes
+self.addEventListener('error', (event) => {
+  console.error('[GroupLeadCollector BG] Uncaught error:', event.error?.message || event.message);
+});
+
+self.addEventListener('unhandledrejection', (event) => {
+  console.error('[GroupLeadCollector BG] Unhandled promise rejection:', event.reason);
+});
+
+// Log when service worker starts
+console.log('[GroupLeadCollector BG] ========================================');
+console.log('[GroupLeadCollector BG] Service worker starting at:', new Date().toISOString());
+console.log('[GroupLeadCollector BG] API_BASE_URL:', API_BASE_URL);
+console.log('[GroupLeadCollector BG] ========================================');
+
+// Service worker lifecycle events for debugging
+self.addEventListener('install', (event) => {
+  console.log('[GroupLeadCollector BG] Service worker INSTALL event');
+});
+
+self.addEventListener('activate', (event) => {
+  console.log('[GroupLeadCollector BG] Service worker ACTIVATE event');
+});
+
+// Keep service worker alive by handling fetch events (optional but helps with debugging)
+self.addEventListener('fetch', (event) => {
+  // Let Chrome handle all fetches normally
+  // This listener just helps keep the service worker registered
+});
+
 // Initialize extension
 chrome.runtime.onInstalled.addListener(async (details) => {
-  console.log('Group Lead Collector installed', details);
-  
+  console.log('[GroupLeadCollector BG] Extension installed/updated:', details.reason);
+
   if (details.reason === 'install') {
     // Open dashboard on first install
     chrome.tabs.create({
@@ -18,15 +48,39 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 
 // Listen for messages from content scripts and web pages
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  console.log('Background received message:', request.type, 'from:', sender?.url);
-  
+  // Immediately log to prove the listener is working
+  console.log('[GroupLeadCollector BG] ==========================================');
+  console.log('[GroupLeadCollector BG] MESSAGE RECEIVED:', request?.type || 'unknown');
+  console.log('[GroupLeadCollector BG] From URL:', sender?.url || 'unknown');
+  console.log('[GroupLeadCollector BG] Request data:', JSON.stringify(request).substring(0, 200));
+  console.log('[GroupLeadCollector BG] ==========================================');
+
+  // Simple PING for testing connectivity - synchronous response
+  if (request.type === 'PING') {
+    console.log('[GroupLeadCollector BG] PING received, sending PONG');
+    sendResponse({ success: true, message: 'PONG', timestamp: Date.now() });
+    return false; // Synchronous response - do not keep channel open
+  }
+
   if (request.type === 'CAPTURE_LEAD') {
-    handleLeadCapture(request.data)
-      .then(result => sendResponse({ success: true, result }))
-      .catch(error => sendResponse({ success: false, error: error.message }));
+    console.log('[GroupLeadCollector BG] CAPTURE_LEAD handler triggered for:', request.data?.name);
+
+    // Wrap in try-catch to ensure sendResponse is always called
+    (async () => {
+      try {
+        console.log('[GroupLeadCollector BG] Starting handleLeadCapture...');
+        const result = await handleLeadCapture(request.data);
+        console.log('[GroupLeadCollector BG] handleLeadCapture succeeded:', result);
+        sendResponse({ success: true, result });
+      } catch (error) {
+        console.error('[GroupLeadCollector BG] handleLeadCapture failed:', error.message);
+        sendResponse({ success: false, error: error.message });
+      }
+    })();
+
     return true; // Keep channel open for async response
   }
-  
+
   if (request.type === 'GET_AUTH_TOKEN') {
     console.log('GET_AUTH_TOKEN request received');
     getAuthToken()
@@ -40,7 +94,25 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       });
     return true; // Keep channel open for async response
   }
-  
+
+  // Handle backend health check (to bypass mixed content issues)
+  if (request.type === 'CHECK_BACKEND_HEALTH') {
+    console.log('CHECK_BACKEND_HEALTH request received');
+    checkBackendHealth()
+      .then(result => sendResponse(result))
+      .catch(error => sendResponse({ success: false, reachable: false, error: error.message }));
+    return true; // Keep channel open for async response
+  }
+
+  // Handle API request (to bypass mixed content issues from HTTPS pages)
+  if (request.type === 'API_REQUEST') {
+    console.log('API_REQUEST received:', request.endpoint);
+    makeApiRequest(request.endpoint, request.method, request.body, request.token)
+      .then(result => sendResponse(result))
+      .catch(error => sendResponse({ success: false, error: error.message }));
+    return true; // Keep channel open for async response
+  }
+
   // Handle auth token from web app
   if (request.type === 'AUTH_TOKEN') {
     console.log('AUTH_TOKEN message received');
@@ -55,10 +127,78 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       });
     return true; // Keep channel open for async response
   }
-  
+
   // Return false if message type not handled
   return false;
 });
+
+// Check backend health (called from content scripts to bypass mixed content)
+async function checkBackendHealth() {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    const response = await fetch('http://localhost:5000/health', {
+      method: 'GET',
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (response.ok) {
+      const data = await response.json();
+      return { success: true, reachable: true, data };
+    } else {
+      return { success: false, reachable: false, error: `HTTP ${response.status}` };
+    }
+  } catch (error) {
+    const errorMsg = error.name === 'AbortError' ? 'Connection timeout' : error.message;
+    console.error('Backend health check failed:', errorMsg);
+    return { success: false, reachable: false, error: errorMsg };
+  }
+}
+
+// Make API request (called from content scripts to bypass mixed content)
+async function makeApiRequest(endpoint, method = 'GET', body = null, token = null) {
+  try {
+    const url = `${API_BASE_URL}${endpoint}`;
+    console.log('Making API request:', method, url);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    const headers = {
+      'Content-Type': 'application/json'
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const options = {
+      method,
+      headers,
+      signal: controller.signal
+    };
+
+    if (body && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+      options.body = JSON.stringify(body);
+    }
+
+    const response = await fetch(url, options);
+    clearTimeout(timeoutId);
+
+    const data = await response.json();
+
+    return {
+      success: response.ok,
+      status: response.status,
+      data
+    };
+  } catch (error) {
+    const errorMsg = error.name === 'AbortError' ? 'Request timeout' : error.message;
+    console.error('API request failed:', errorMsg);
+    return { success: false, error: errorMsg };
+  }
+}
 
 // Handle authentication token from web app
 async function handleAuthToken(accessToken, refreshToken, user) {
@@ -102,24 +242,33 @@ async function handleAuthToken(accessToken, refreshToken, user) {
 
 // Handle lead capture
 async function handleLeadCapture(leadData) {
+  console.log('[GroupLeadCollector BG] handleLeadCapture called with:', leadData?.name);
+
   try {
     // Check if user is authenticated
+    console.log('[GroupLeadCollector BG] Step 1: Getting auth token...');
     const token = await getAuthToken();
+    console.log('[GroupLeadCollector BG] Step 1 complete: token =', token ? 'present' : 'missing');
+
     if (!token) {
       throw new Error('User not authenticated');
     }
-    
+
     // Deduplicate - check if lead already exists
+    console.log('[GroupLeadCollector BG] Step 2: Checking for duplicates...');
     const existingLead = await checkDuplicateLead(leadData.facebookProfileId, leadData.groupId);
+    console.log('[GroupLeadCollector BG] Step 2 complete: existingLead =', existingLead ? 'found' : 'not found');
+
     if (existingLead) {
-      console.log('Lead already captured:', leadData.facebookProfileId);
+      console.log('[GroupLeadCollector BG] Lead already captured:', leadData.facebookProfileId);
       return { status: 'duplicate', leadId: existingLead.id };
     }
-    
+
     // Send lead to backend with correct field names
     const payload = {
       facebookProfileId: leadData.facebookProfileId,
       name: leadData.name,
+      email: leadData.email || null,
       profileUrl: leadData.profileUrl,
       groupId: leadData.groupId,
       groupName: leadData.groupName,
@@ -127,29 +276,52 @@ async function handleLeadCapture(leadData) {
       timestamp: new Date().toISOString()
     };
 
-    console.log('Sending lead to API:', payload);
+    console.log('[GroupLeadCollector BG] Step 3: Sending lead to API:', payload);
+    console.log('[GroupLeadCollector BG] Lead email:', leadData.email || 'not found');
 
-    const response = await fetch(`${API_BASE_URL}/leads`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify(payload)
-    });
+    // Add timeout to prevent hanging - use AbortController for proper timeout handling
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000); // 10 second timeout
 
+    let response;
+    try {
+      console.log('[GroupLeadCollector BG] Fetching:', `${API_BASE_URL}/leads`);
+      response = await fetch(`${API_BASE_URL}/leads`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      console.log('[GroupLeadCollector BG] Fetch completed, status:', response.status);
+    } catch (fetchError) {
+      clearTimeout(timeoutId);
+      console.error('[GroupLeadCollector BG] Fetch error:', fetchError.name, fetchError.message);
+      if (fetchError.name === 'AbortError') {
+        throw new Error('Request timeout - backend server not responding');
+      }
+      throw new Error(`Network error: ${fetchError.message}`);
+    }
+    clearTimeout(timeoutId);
+
+    console.log('[GroupLeadCollector BG] Parsing response JSON...');
     const result = await response.json();
+    console.log('[GroupLeadCollector BG] Response parsed:', result);
 
     if (!response.ok) {
-      console.error('API error response:', result);
+      console.error('[GroupLeadCollector BG] API error response:', result);
       throw new Error(`API error: ${response.status} - ${result.error || JSON.stringify(result.errors)}`);
     }
 
-    console.log('Lead saved successfully:', result);
-    
+    console.log('[GroupLeadCollector BG] Lead saved successfully:', result);
+
     // Store locally for quick access
+    console.log('[GroupLeadCollector BG] Storing lead locally...');
     await storeLeadLocally(result.lead);
-    
+    console.log('[GroupLeadCollector BG] Lead stored locally');
+
     // Show success notification
     chrome.notifications.create({
       type: 'basic',
@@ -157,13 +329,16 @@ async function handleLeadCapture(leadData) {
       title: 'Lead Captured',
       message: `New lead from ${leadData.name} captured successfully!`
     });
-    
+
+    console.log('[GroupLeadCollector BG] Returning result');
     return result;
-    
+
   } catch (error) {
-    console.error('Error capturing lead:', error);
+    console.error('[GroupLeadCollector BG] Error capturing lead:', error.message);
     // Store for retry
+    console.log('[GroupLeadCollector BG] Storing failed capture for retry...');
     await storeFailedCapture(leadData, error.message);
+    console.log('[GroupLeadCollector BG] Failed capture stored, re-throwing error');
     throw error;
   }
 }
@@ -308,8 +483,16 @@ async function retryFailedCaptures() {
 }
 
 // Retry failed captures every 5 minutes
-chrome.alarms.create('retryFailedCaptures', { periodInMinutes: 5 });
+// Wrap in try-catch to prevent service worker crash if alarms API has issues
+try {
+  chrome.alarms.create('retryFailedCaptures', { periodInMinutes: 5 });
+  console.log('[GroupLeadCollector BG] Alarm created for retryFailedCaptures');
+} catch (error) {
+  console.error('[GroupLeadCollector BG] Failed to create alarm:', error.message);
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
+  console.log('[GroupLeadCollector BG] Alarm triggered:', alarm.name);
   if (alarm.name === 'retryFailedCaptures') {
     retryFailedCaptures();
   }

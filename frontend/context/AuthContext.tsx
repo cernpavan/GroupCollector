@@ -13,6 +13,8 @@ interface AuthContextType {
   loading: boolean
   login: (email: string, password: string) => Promise<void>
   register: (email: string, password: string, name: string) => Promise<void>
+  loginWithGoogle: () => Promise<void>
+  loginWithApple: () => Promise<void>
   logout: () => void
   refreshAuth: () => Promise<void>
 }
@@ -143,11 +145,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
+  // Demo social login - Google
+  const loginWithGoogle = async () => {
+    // Simulate Google OAuth flow with demo data
+    const demoUser: User = {
+      id: 'google_demo_' + Date.now(),
+      email: 'demo.user@gmail.com',
+      name: 'Demo Google User'
+    }
+
+    // Generate demo tokens
+    const demoAccessToken = 'demo_google_access_' + Date.now()
+    const demoRefreshToken = 'demo_google_refresh_' + Date.now()
+
+    // Store tokens and user data
+    localStorage.setItem('accessToken', demoAccessToken)
+    localStorage.setItem('refreshToken', demoRefreshToken)
+    localStorage.setItem('user', JSON.stringify(demoUser))
+    localStorage.setItem('authProvider', 'google')
+
+    setUser(demoUser)
+    router.push('/dashboard')
+  }
+
+  // Demo social login - Apple
+  const loginWithApple = async () => {
+    // Simulate Apple OAuth flow with demo data
+    const demoUser: User = {
+      id: 'apple_demo_' + Date.now(),
+      email: 'demo.user@icloud.com',
+      name: 'Demo Apple User'
+    }
+
+    // Generate demo tokens
+    const demoAccessToken = 'demo_apple_access_' + Date.now()
+    const demoRefreshToken = 'demo_apple_refresh_' + Date.now()
+
+    // Store tokens and user data
+    localStorage.setItem('accessToken', demoAccessToken)
+    localStorage.setItem('refreshToken', demoRefreshToken)
+    localStorage.setItem('user', JSON.stringify(demoUser))
+    localStorage.setItem('authProvider', 'apple')
+
+    setUser(demoUser)
+    router.push('/dashboard')
+  }
+
   const value = {
     user,
     loading,
     login,
     register,
+    loginWithGoogle,
+    loginWithApple,
     logout,
     refreshAuth
   }

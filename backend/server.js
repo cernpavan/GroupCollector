@@ -72,10 +72,44 @@ app.use('/api/integrations', require('./routes/integrations'));
 app.use('/api/stats', require('./routes/stats'));
 app.use('/api/facebook', require('./routes/facebook'));
 
-// Health check
+// Health check - enhanced for extension connectivity testing
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  const origin = req.get('origin') || 'no-origin';
+  console.log(`Health check from: ${origin}, User-Agent: ${req.get('user-agent')?.substring(0, 50)}`);
+
+  // Include pool stats in development for debugging
+  const poolStats = process.env.NODE_ENV === 'development' ? db.getPoolStats() : undefined;
+
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    environment: process.env.NODE_ENV,
+    origin: origin,
+    ...(poolStats && { database: poolStats })
+  });
 });
+
+// Debug endpoint for extension connectivity (development only)
+if (process.env.NODE_ENV === 'development') {
+  app.all('/api/debug/echo', (req, res) => {
+    console.log('Debug echo request:', {
+      method: req.method,
+      headers: {
+        origin: req.get('origin'),
+        contentType: req.get('content-type'),
+        authorization: req.get('authorization') ? 'Bearer [REDACTED]' : 'none'
+      },
+      body: req.body
+    });
+    res.json({
+      received: true,
+      method: req.method,
+      headers: req.headers,
+      body: req.body,
+      timestamp: new Date().toISOString()
+    });
+  });
+}
 
 // Error handling middleware
 app.use((err, req, res, next) => {

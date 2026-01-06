@@ -363,38 +363,379 @@
       return 'Unknown Group';
     },
 
+    // Extract email addresses from questions/answers text
+    extractEmailFromQuestions(questions) {
+      Logger.info('extractEmailFromQuestions called with:', JSON.stringify(questions));
+
+      if (!questions || questions.length === 0) {
+        Logger.debug('No questions provided for email extraction');
+        return null;
+      }
+
+      // Email regex pattern - matches common email formats
+      const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
+
+      for (const qa of questions) {
+        Logger.debug('Checking Q&A pair:', JSON.stringify(qa));
+
+        // Check in the answer first (most likely location)
+        if (qa.answer) {
+          Logger.debug('Checking answer for email:', qa.answer);
+          const answerMatches = qa.answer.match(emailRegex);
+          if (answerMatches && answerMatches.length > 0) {
+            const cleanedEmail = this.cleanExtractedEmail(answerMatches[0]);
+            Logger.info('Found email in answer:', answerMatches[0], '-> cleaned:', cleanedEmail);
+            return cleanedEmail;
+          }
+        }
+
+        // Also check in the question text (less common but possible)
+        if (qa.question) {
+          Logger.debug('Checking question for email:', qa.question);
+          const questionMatches = qa.question.match(emailRegex);
+          if (questionMatches && questionMatches.length > 0) {
+            const cleanedEmail = this.cleanExtractedEmail(questionMatches[0]);
+            Logger.info('Found email in question:', questionMatches[0], '-> cleaned:', cleanedEmail);
+            return cleanedEmail;
+          }
+        }
+      }
+
+      Logger.debug('No email found in any Q&A pairs');
+      return null;
+    },
+
+    // Try to expand "View answers" link if it exists
+    expandViewAnswers(cardElement) {
+      const viewAnswersTexts = ['View answers', 'See answers', 'Show answers', 'View response', 'See response'];
+      const allElements = cardElement.querySelectorAll('span, div, a');
+
+      for (const el of allElements) {
+        const text = el.textContent.trim();
+        if (viewAnswersTexts.some(t => text.toLowerCase().includes(t.toLowerCase()))) {
+          Logger.info('Found "View answers" element, clicking:', text);
+          const clickable = el.closest('[role="button"]') || el.closest('a') || el;
+          if (clickable) {
+            try {
+              clickable.click();
+              Logger.info('Clicked View answers');
+              return true;
+            } catch (e) {
+              Logger.debug('Failed to click View answers:', e);
+            }
+          }
+        }
+      }
+      return false;
+    },
+
     extractQuestionsAndAnswers(cardElement) {
-      const questions = [];
+      Logger.info('extractQuestionsAndAnswers called');
+
+      // First, try to expand "View answers" if collapsed
+      const expanded = this.expandViewAnswers(cardElement);
+      if (expanded) {
+        Logger.info('Expanded view answers, waiting for content...');
+      }
+
+      // Collect all Q&A pairs from multiple methods
+      let allQuestions = [];
+
+      // Method 1: Find Q&A pairs using div traversal
       const qaPairs = this.findQAPairs(cardElement);
-      if (qaPairs.length > 0) return qaPairs;
+      Logger.info('findQAPairs found:', qaPairs.length, 'pairs:', JSON.stringify(qaPairs));
+      allQuestions = allQuestions.concat(qaPairs);
+
+      // Method 2: Look for question containers
       const questionContainers = queryAllWithFallbacks(cardElement, Selectors.questionContainers);
+      Logger.debug('Found', questionContainers.length, 'question containers');
       questionContainers.forEach(container => {
         const q = this.extractQuestionFromContainer(container);
         const a = this.extractAnswerFromContainer(container);
-        if (q && a && q !== a) questions.push({ question: q, answer: a });
+        Logger.debug('Container Q:', q, 'A:', a);
+        if (q && a && q !== a) {
+          // Avoid duplicates
+          const exists = allQuestions.some(qa =>
+            qa.question.toLowerCase() === q.toLowerCase()
+          );
+          if (!exists) {
+            allQuestions.push({ question: q, answer: a });
+          }
+        }
       });
-      if (questions.length > 0) return questions;
-      return this.extractQAFromText(cardElement);
+
+      // Method 3: Fallback to extracting from raw text
+      const textQA = this.extractQAFromText(cardElement);
+      Logger.info('extractQAFromText found:', JSON.stringify(textQA));
+      textQA.forEach(qa => {
+        const exists = allQuestions.some(existing =>
+          existing.question.toLowerCase() === qa.question.toLowerCase()
+        );
+        if (!exists) {
+          allQuestions.push(qa);
+        }
+      });
+
+      // Filter and clean all collected Q&A pairs
+      const finalFiltered = this.filterAndCleanQAPairs(allQuestions);
+      Logger.info('Final questions after all methods:', JSON.stringify(finalFiltered));
+      return finalFiltered;
+    },
+
+    // Final cleanup and filtering of Q&A pairs before returning
+    filterAndCleanQAPairs(pairs) {
+      if (!pairs || pairs.length === 0) return [];
+
+      // Patterns that indicate unwanted metadata in questions or answers
+      const unwantedPatterns = [
+        /^\d+\s+groups?\s+in\s+common$/i,
+        /^joined\s+facebook/i,
+        /^requested\s+\d+/i,
+        /^(approve|decline|capture|view\s+profile)$/i,
+        /^(pending|approved|declined)$/i,
+        /^\d+\s+(mutual\s+)?friends?$/i,
+        /^(see|show|hide|more|less)\s/i,
+        /^(member\s+since|joined)/i,
+        /^no\s+answer/i,
+      ];
+
+      const isUnwanted = (text) => {
+        if (!text || text.trim().length === 0) return true;
+        const trimmed = text.trim();
+        return unwantedPatterns.some(pattern => pattern.test(trimmed));
+      };
+
+      return pairs.filter(pair => {
+        // Filter out pairs with unwanted questions or answers
+        if (isUnwanted(pair.question) || isUnwanted(pair.answer)) {
+          Logger.debug('Filtering out unwanted Q&A pair:', pair);
+          return false;
+        }
+        // Filter out pairs where question and answer are essentially the same
+        if (pair.question.toLowerCase().trim() === pair.answer.toLowerCase().trim()) {
+          return false;
+        }
+        return true;
+      }).map(pair => ({
+        question: pair.question.trim(),
+        answer: this.cleanAnswer(pair.answer)
+      }));
     },
 
     findQAPairs(element) {
       const pairs = [];
       const divs = element.querySelectorAll('div');
       let currentQuestion = null;
+      let questionDiv = null;
+
+      // Facebook metadata patterns to filter out (these are NOT questions)
+      const metadataPatterns = [
+        /^\d+\s+groups?\s+in\s+common$/i,           // "2 groups in common"
+        /^joined\s+facebook\s+\d+\s+(day|week|month|year)s?\s+ago$/i, // "Joined Facebook 5 days ago"
+        /^requested\s+\d+\s+(minute|hour|day|week|month)s?\s+ago$/i,  // "Requested 5 minutes ago"
+        /^(approve|decline|view\s+profile|capture|cancel|close|submit|confirm)$/i, // Button labels
+        /^(pending|approved|declined|rejected)$/i,  // Status labels
+        /^(mutual\s+friends?|friends?\s+in\s+common)$/i, // Friend info
+        /^(admin|moderator|member|invited\s+by)$/i, // Role labels
+        /^\d+\s+(mutual\s+)?friends?$/i,            // "5 mutual friends"
+        /^(see|show|hide|more|less|view)\s*(all|details)?$/i, // Navigation/toggle labels
+        /^(about|info|details|profile)$/i,          // Section labels
+        /^(public|private|visible\s+to)$/i,         // Visibility labels
+        /^(lives?\s+in|from|works?\s+at|studied\s+at)/i, // Profile metadata
+        /^(joined|member\s+since)/i,                // Membership metadata
+        /^no\s+answer(\s+provided)?$/i,             // Empty answer indicators
+        /^(answer|question)\s*:?$/i,                // Generic labels
+      ];
+
+      // Check if text is Facebook metadata (should be filtered out)
+      const isMetadata = (text) => {
+        const trimmed = text.trim();
+        if (trimmed.length === 0) return true;
+        return metadataPatterns.some(pattern => pattern.test(trimmed));
+      };
+
+      // Common question patterns (with or without question marks)
+      const questionPatterns = [
+        /\?$/,                                    // Ends with question mark
+        /^(enter|provide|what|share|your|tell|why|how|when|where|who|which|describe|explain|do you|are you|have you|can you|will you|would you)/i, // Common question starters
+        /email|gmail|phone|mobile|number|name|website|link|business|company|reason|purpose|pet|age|city|location|address|country|occupation|job|work|interest|hobby/i,   // Common field keywords
+        /^[A-Z].*[:?]$/,                          // Starts with capital, ends with : or ?
+        /^[A-Z][a-z]+(\s+[a-z]+){1,8}\??$/        // Sentence-like text (capital start, 2-9 words)
+      ];
+
+      const isLikelyQuestion = (text) => {
+        if (text.length > 500 || text.length < 3) return false;
+        // First check if it's metadata - if so, it's NOT a question
+        if (isMetadata(text)) return false;
+
+        // IMPORTANT: If text looks like an actual answer (email address or phone number),
+        // it should NOT be considered a question, even if it contains keywords like "gmail"
+        // This fixes the bug where "user@gmail.com" was being treated as a question
+        const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (emailPattern.test(text.trim())) {
+          Logger.debug('Text is an email address, not a question:', text);
+          return false;
+        }
+
+        // If text is mostly digits (phone number), it's not a question
+        const digitsOnly = text.replace(/[\s\-\(\)\+\.]/g, '');
+        if (/^\d{5,}$/.test(digitsOnly)) {
+          Logger.debug('Text is a phone number, not a question:', text);
+          return false;
+        }
+
+        const matches = questionPatterns.some(pattern => pattern.test(text));
+        if (matches) {
+          Logger.debug('Text matched question pattern:', text);
+        }
+        return matches;
+      };
+
+      // Validate that an answer makes sense for the question
+      const isValidAnswer = (question, answer) => {
+        if (!answer || answer.length === 0) return false;
+        if (isMetadata(answer)) return false;
+
+        const lowerQuestion = question.toLowerCase();
+        const lowerAnswer = answer.toLowerCase();
+
+        // Email validation: if question asks for email/gmail, answer should look like an email
+        if (lowerQuestion.includes('email') || lowerQuestion.includes('gmail')) {
+          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+          // Be lenient - accept if it contains an email-like pattern or is clearly an email
+          const containsEmail = /[^\s@]+@[^\s@]+\.[^\s@]+/.test(answer);
+          if (!containsEmail && !emailRegex.test(answer.trim())) {
+            Logger.debug('Answer does not look like email for email question:', answer);
+            return false;
+          }
+        }
+
+        // Phone validation: if question asks for phone, answer should have digits (be lenient)
+        if (lowerQuestion.includes('phone') || lowerQuestion.includes('mobile') || lowerQuestion.includes('contact number')) {
+          const hasDigits = /\d{5,}/.test(answer.replace(/[\s\-\(\)\.+]/g, ''));
+          if (!hasDigits) {
+            Logger.debug('Answer does not look like phone for phone question:', answer);
+            // Be lenient - still accept if it has some digits
+            if (!/\d/.test(answer)) {
+              return false;
+            }
+          }
+        }
+
+        // Answer should not be the same as the question
+        if (lowerAnswer === lowerQuestion) return false;
+
+        // Answer should not be a subset of the question or vice versa
+        if (lowerQuestion.includes(lowerAnswer) && answer.length < 20) return false;
+
+        return true;
+      };
+
+      // Skip words for buttons and navigation
+      const skipWords = ['approve', 'decline', 'view', 'more', 'see', 'show', 'hide', 'pending', 'requested', 'capture', 'cancel', 'close', 'submit', 'confirm', 'profile'];
+
       divs.forEach(div => {
         const text = div.textContent.trim();
-        if (text.endsWith('?') && text.length < 500) {
+        const isNotButton = !div.closest('[role="button"]');
+        const isNotLink = div.tagName !== 'A' && !div.closest('a');
+
+        // Skip metadata text entirely
+        if (isMetadata(text)) {
+          return;
+        }
+
+        // Check if this looks like a question
+        if (isLikelyQuestion(text) && isNotButton) {
           currentQuestion = text;
-        } else if (currentQuestion && text && text !== currentQuestion && text.length < 1000) {
-          const isNotButton = !div.closest('[role="button"]');
-          const isNotLink = div.tagName !== 'A';
-          if (isNotButton && isNotLink && text.length > 1) {
-            pairs.push({ question: currentQuestion, answer: text });
-            currentQuestion = null;
+          questionDiv = div;
+        } else if (currentQuestion && text && text !== currentQuestion && text.length < 1000 && text.length > 0) {
+          // This might be an answer
+          if (isNotButton && isNotLink && text.length > 0) {
+            const lowerText = text.toLowerCase();
+            const isSkipWord = skipWords.some(w => lowerText === w || lowerText.startsWith(w + ' '));
+
+            if (!isSkipWord && isValidAnswer(currentQuestion, text)) {
+              pairs.push({ question: currentQuestion, answer: this.cleanAnswer(text) });
+              currentQuestion = null;
+              questionDiv = null;
+            }
           }
         }
       });
       return pairs;
+    },
+
+    // Clean up answer text before saving
+    cleanAnswer(text) {
+      if (!text) return '';
+      let cleaned = text.trim();
+      // Remove leading/trailing quotes if they're unbalanced
+      if ((cleaned.startsWith('"') && !cleaned.endsWith('"')) ||
+          (cleaned.endsWith('"') && !cleaned.startsWith('"'))) {
+        cleaned = cleaned.replace(/^"|"$/g, '');
+      }
+      // Normalize whitespace
+      cleaned = cleaned.replace(/\s+/g, ' ');
+      return cleaned;
+    },
+
+    // Clean extracted email by removing garbage prefixes
+    cleanExtractedEmail(rawEmail) {
+      if (!rawEmail) return null;
+
+      let email = rawEmail.toLowerCase();
+      const atIndex = email.indexOf('@');
+
+      if (atIndex <= 0) return email;
+
+      let localPart = email.substring(0, atIndex);
+      const domain = email.substring(atIndex);
+
+      // Common garbage prefixes that get concatenated with emails
+      // These come from Facebook metadata like "4 days ago" and field labels like "gmail:"
+      const garbagePrefixes = [
+        'ago',           // from "X days ago"
+        'gmail',         // from label "gmail:"
+        'email',         // from label "email:"
+        'mail',          // from label "mail:"
+        'yahoo',         // from label
+        'hotmail',       // from label
+        'outlook',       // from label
+        'address',       // from "email address:"
+        'contact',       // from "contact:"
+        'minutes',       // from "X minutes ago"
+        'hours',         // from "X hours ago"
+        'days',          // from "X days ago"
+        'weeks',         // from "X weeks ago"
+        'months',        // from "X months ago"
+        'years',         // from "X years ago"
+      ];
+
+      // Repeatedly remove garbage prefixes from the local part
+      let cleaned = true;
+      let iterations = 0;
+      while (cleaned && iterations < 10) {
+        cleaned = false;
+        iterations++;
+        for (const garbage of garbagePrefixes) {
+          if (localPart.startsWith(garbage)) {
+            localPart = localPart.substring(garbage.length);
+            cleaned = true;
+            Logger.debug('Removed garbage prefix:', garbage, '-> remaining:', localPart);
+            break;
+          }
+        }
+      }
+
+      // Make sure we still have a valid local part
+      if (localPart.length === 0) {
+        Logger.warn('Email local part empty after cleanup, returning original');
+        return rawEmail.toLowerCase();
+      }
+
+      const cleanedEmail = localPart + domain;
+      Logger.info('Cleaned email:', rawEmail, '->', cleanedEmail);
+      return cleanedEmail;
     },
 
     extractQuestionFromContainer(container) {
@@ -418,13 +759,49 @@
     extractQAFromText(element) {
       const questions = [];
       const text = element.textContent;
+
+      // Pattern 1: Question ending with ? followed by answer
       const qaPattern = /([^.!?\n]+\?)\s*([^?]+?)(?=\n|$|[^.!?\n]+\?)/g;
       let match;
       while ((match = qaPattern.exec(text)) !== null) {
         const question = match[1].trim();
         const answer = match[2].trim();
-        if (question && answer && answer.length > 0 && answer.length < 1000) questions.push({ question, answer });
+        if (question && answer && answer.length > 0 && answer.length < 1000) {
+          questions.push({ question, answer });
+        }
       }
+
+      // Pattern 2: Look for consecutive spans that might be Q&A pairs
+      const spans = element.querySelectorAll('span[dir="auto"]');
+      const spanTexts = Array.from(spans).map(s => s.textContent.trim()).filter(t => t.length > 0);
+      Logger.debug('Found span texts:', spanTexts);
+
+      for (let i = 0; i < spanTexts.length - 1; i++) {
+        const potential_q = spanTexts[i];
+        const potential_a = spanTexts[i + 1];
+
+        // Skip if either is too short or too long
+        if (potential_q.length < 3 || potential_q.length > 200) continue;
+        if (potential_a.length < 1 || potential_a.length > 500) continue;
+
+        // Check if this looks like a Q&A pair
+        const isQuestion = /\?$/.test(potential_q) ||
+          /^(what|who|why|how|when|where|which|enter|provide|share|your|tell)/i.test(potential_q) ||
+          /email|phone|name|pet|age|number|mobile/i.test(potential_q);
+
+        if (isQuestion) {
+          // Avoid duplicates
+          const exists = questions.some(q =>
+            q.question.toLowerCase() === potential_q.toLowerCase() ||
+            q.answer.toLowerCase() === potential_a.toLowerCase()
+          );
+          if (!exists) {
+            Logger.debug('Found Q&A from spans:', potential_q, '->', potential_a);
+            questions.push({ question: potential_q, answer: potential_a });
+          }
+        }
+      }
+
       return questions;
     },
 
@@ -568,15 +945,36 @@
         const questions = this.extractQuestionsAndAnswers(cardElement);
         const uniqueId = groupInfo.raw + '_' + profileId;
 
+        // Extract email from questions/answers
+        let email = this.extractEmailFromQuestions(questions);
+
+        // Fallback: scan the raw card text for email if not found in questions
+        if (!email) {
+          const cardText = cardElement.textContent || '';
+          const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
+          const emailMatches = cardText.match(emailRegex);
+          if (emailMatches && emailMatches.length > 0) {
+            email = this.cleanExtractedEmail(emailMatches[0]);
+            Logger.info('Found email in raw card text (cleaned):', email);
+          }
+        }
+
+        if (email) {
+          Logger.info('Final extracted email:', email);
+        } else {
+          Logger.debug('No email found in card');
+        }
+
         if (State.capturedLeads.has(uniqueId)) {
           Logger.debug('Lead already captured:', uniqueId);
           return null;
         }
 
-        Logger.info('Successfully extracted lead:', name, 'ID:', profileId);
+        Logger.info('Successfully extracted lead:', name, 'ID:', profileId, email ? 'Email: ' + email : '');
         return {
           uniqueId,
           name,
+          email,
           facebookProfileId: profileId,
           profileUrl: profileUrl || 'unknown',
           groupId: groupInfo.raw,
@@ -609,6 +1007,11 @@
       }
 
       Logger.info('Capturing lead:', lead.name, lead.uniqueId);
+      Logger.info('Lead data with email:', JSON.stringify({
+        name: lead.name,
+        email: lead.email,
+        questions: lead.questions
+      }));
 
       // Update button to loading state
       if (buttonElement) {
@@ -719,13 +1122,63 @@
       try {
         Logger.info('Attempting to sync lead to backend:', lead.name);
 
-        // Add timeout
-        const timeoutPromise = new Promise((_, reject) => {
-          setTimeout(() => reject(new Error('Sync timeout')), 15000);
+        // First, test background script connectivity with a PING
+        Logger.info('Testing background script connectivity...');
+        const pingResponse = await new Promise((resolve) => {
+          const pingTimeout = setTimeout(() => {
+            Logger.error('PING timeout - background script not responding');
+            resolve({ success: false, error: 'Background script not responding to PING' });
+          }, 5000);
+
+          try {
+            chrome.runtime.sendMessage({ type: 'PING' }, (response) => {
+              clearTimeout(pingTimeout);
+              if (chrome.runtime.lastError) {
+                Logger.error('PING runtime error:', chrome.runtime.lastError.message);
+                resolve({ success: false, error: chrome.runtime.lastError.message });
+              } else {
+                Logger.info('PING response:', response);
+                resolve(response || { success: false, error: 'No PING response' });
+              }
+            });
+          } catch (e) {
+            clearTimeout(pingTimeout);
+            Logger.error('PING exception:', e.message);
+            resolve({ success: false, error: e.message });
+          }
         });
 
-        const messagePromise = chrome.runtime.sendMessage({ type: 'CAPTURE_LEAD', data: lead });
-        const response = await Promise.race([messagePromise, timeoutPromise]);
+        if (!pingResponse.success) {
+          Logger.error('Background script not responding. Try reloading the extension.');
+          return false;
+        }
+        Logger.info('Background script is responsive, proceeding with sync...');
+        Logger.info('Sending lead with email:', lead.email || 'no email');
+
+        // Use callback-based sendMessage wrapped in Promise (more reliable than Promise.race)
+        const response = await new Promise((resolve) => {
+          const timeoutId = setTimeout(() => {
+            Logger.warn('Sync timeout for:', lead.name);
+            resolve({ success: false, error: 'Sync timeout - background script not responding' });
+          }, 15000);
+
+          try {
+            Logger.info('Sending CAPTURE_LEAD message for:', lead.name);
+            chrome.runtime.sendMessage({ type: 'CAPTURE_LEAD', data: lead }, (response) => {
+              clearTimeout(timeoutId);
+              Logger.info('CAPTURE_LEAD response received:', response);
+              if (chrome.runtime.lastError) {
+                Logger.error('Runtime error:', chrome.runtime.lastError.message);
+                resolve({ success: false, error: chrome.runtime.lastError.message });
+              } else {
+                resolve(response || { success: false, error: 'No response from background' });
+              }
+            });
+          } catch (e) {
+            clearTimeout(timeoutId);
+            resolve({ success: false, error: e.message });
+          }
+        });
 
         Logger.info('Sync response:', response);
 
@@ -1872,32 +2325,46 @@
       document.head.appendChild(style);
       document.body.appendChild(this.panel);
 
-      // Add event listeners
-      this.panel.querySelector('.glc-panel-minimize').addEventListener('click', () => {
+      // Add event listeners (with preventDefault and stopPropagation to avoid scrolling)
+      this.panel.querySelector('.glc-panel-minimize').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.panel.classList.toggle('minimized');
       });
 
-      this.panel.querySelector('#glc-inject-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-inject-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.injectButtons();
       });
 
-      this.panel.querySelector('#glc-capture-all-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-capture-all-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.captureAll();
       });
 
-      this.panel.querySelector('#glc-debug-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-debug-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.showDebugInfo();
       });
 
-      this.panel.querySelector('#glc-view-leads-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-view-leads-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.showSavedLeads();
       });
 
-      this.panel.querySelector('#glc-check-connection-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-check-connection-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.checkConnection();
       });
 
-      this.panel.querySelector('#glc-sync-now-btn').addEventListener('click', () => {
+      this.panel.querySelector('#glc-sync-now-btn').addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
         this.syncNow();
       });
 
@@ -2231,40 +2698,47 @@
           Logger.error('Storage access failed:', e);
         }
 
-        // Check 2: Try to reach backend health endpoint (with timeout)
+        // Check 2: Try to reach backend health endpoint via background script (bypasses mixed content)
         let backendReachable = false;
         let backendError = null;
         try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const healthCheck = await fetch('http://localhost:5000/health', {
-            method: 'GET',
-            mode: 'cors',
-            signal: controller.signal
+          const healthResult = await new Promise((resolve) => {
+            chrome.runtime.sendMessage({ type: 'CHECK_BACKEND_HEALTH' }, (response) => {
+              if (chrome.runtime.lastError) {
+                resolve({ success: false, reachable: false, error: chrome.runtime.lastError.message });
+              } else {
+                resolve(response || { success: false, reachable: false, error: 'No response' });
+              }
+            });
           });
-          clearTimeout(timeoutId);
-          backendReachable = healthCheck.ok;
+          backendReachable = healthResult.reachable;
+          if (!healthResult.success) {
+            backendError = healthResult.error;
+          }
         } catch (e) {
-          backendError = e.name === 'AbortError' ? 'Connection timeout' : e.message;
+          backendError = e.message;
         }
 
-        // Check 3: Get groups if authenticated (with timeout)
+        // Check 3: Get groups if authenticated via background script (bypasses mixed content)
         let groups = [];
         if (hasToken && backendReachable && token) {
           try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 5000);
-            const groupsResponse = await fetch('http://localhost:5000/api/groups', {
-              headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json'
-              },
-              signal: controller.signal
+            const groupsResult = await new Promise((resolve) => {
+              chrome.runtime.sendMessage({
+                type: 'API_REQUEST',
+                endpoint: '/groups',
+                method: 'GET',
+                token: token
+              }, (response) => {
+                if (chrome.runtime.lastError) {
+                  resolve({ success: false, error: chrome.runtime.lastError.message });
+                } else {
+                  resolve(response || { success: false, error: 'No response' });
+                }
+              });
             });
-            clearTimeout(timeoutId);
-            if (groupsResponse.ok) {
-              const data = await groupsResponse.json();
-              groups = data.groups || data || [];
+            if (groupsResult.success && groupsResult.data) {
+              groups = groupsResult.data.groups || groupsResult.data || [];
             }
           } catch (e) {
             Logger.debug('Failed to fetch groups:', e);
@@ -2411,17 +2885,19 @@
           return;
         }
 
-        // Check backend
+        // Check backend via background script (bypasses mixed content)
         let backendReachable = false;
         try {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 5000);
-          const healthCheck = await fetch('http://localhost:5000/health', {
-            method: 'GET',
-            signal: controller.signal
+          const healthResult = await new Promise((resolve) => {
+            chrome.runtime.sendMessage({ type: 'CHECK_BACKEND_HEALTH' }, (response) => {
+              if (chrome.runtime.lastError) {
+                resolve({ success: false, reachable: false, error: chrome.runtime.lastError.message });
+              } else {
+                resolve(response || { success: false, reachable: false, error: 'No response' });
+              }
+            });
           });
-          clearTimeout(timeoutId);
-          backendReachable = healthCheck.ok;
+          backendReachable = healthResult.reachable;
         } catch (e) {
           Logger.error('Backend check failed:', e);
         }
@@ -2464,40 +2940,41 @@
 
             Logger.info('Syncing lead:', payload.name, 'to group:', payload.groupId);
 
-            // Direct API call with timeout
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-            const response = await fetch('http://localhost:5000/api/leads', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-              },
-              body: JSON.stringify(payload),
-              signal: controller.signal
+            // API call via background script (bypasses mixed content)
+            const apiResult = await new Promise((resolve) => {
+              chrome.runtime.sendMessage({
+                type: 'API_REQUEST',
+                endpoint: '/leads',
+                method: 'POST',
+                body: payload,
+                token: token
+              }, (response) => {
+                if (chrome.runtime.lastError) {
+                  resolve({ success: false, error: chrome.runtime.lastError.message });
+                } else {
+                  resolve(response || { success: false, error: 'No response' });
+                }
+              });
             });
-            clearTimeout(timeoutId);
 
-            const data = await response.json();
-            Logger.info('API response:', response.status, data);
+            Logger.info('API response:', apiResult.status, apiResult.data);
 
-            if (response.ok) {
+            if (apiResult.success) {
               synced++;
               // Mark as synced in local storage
               const idx = leads.findIndex(l => l.uniqueId === lead.uniqueId);
               if (idx !== -1) {
                 leads[idx].synced = true;
                 leads[idx].syncedAt = new Date().toISOString();
-                leads[idx].backendId = data.lead?.id;
+                leads[idx].backendId = apiResult.data?.lead?.id;
               }
               Logger.info('✅ Synced:', lead.name);
-            } else if (response.status === 401) {
+            } else if (apiResult.status === 401) {
               LeadCapture.showNotification('Session expired! Click extension icon → Sign In again', 'error');
               return;
             } else {
               failed++;
-              const errorMsg = data.error || (data.errors ? data.errors.map(e => e.msg).join(', ') : 'Unknown error');
+              const errorMsg = apiResult.data?.error || (apiResult.data?.errors ? apiResult.data.errors.map(e => e.msg).join(', ') : apiResult.error || 'Unknown error');
               Logger.error('Sync failed for', lead.name, ':', errorMsg);
             }
 

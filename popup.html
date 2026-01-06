@@ -152,10 +152,21 @@
       <button id="toggle-collection-btn" class="btn btn-warning btn-block btn-small">Pause Collection</button>
     </div>
 
+    <!-- Debug Section (for troubleshooting) -->
+    <div id="debug-section" class="section" style="display: none;">
+      <h3>Debug Tools</h3>
+      <div id="debug-output" class="debug-output"></div>
+      <button id="test-ping-btn" class="btn btn-secondary btn-small">Test PING</button>
+      <button id="test-backend-btn" class="btn btn-secondary btn-small">Test Backend</button>
+      <button id="hide-debug-btn" class="btn-link" style="margin-top: 8px;">Hide Debug</button>
+    </div>
+
     <footer>
       <a href="http://localhost:3000/help" target="_blank">Help</a>
       <span>|</span>
       <a href="http://localhost:3000/settings" target="_blank">Settings</a>
+      <span>|</span>
+      <a href="#" id="show-debug-link">Debug</a>
     </footer>
   </div>
 

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Service Worker Test - Group Lead Collector</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      max-width: 800px;
+      margin: 40px auto;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    .card {
+      background: white;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 20px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+    h1 { color: #333; }
+    h2 { color: #555; margin-top: 0; }
+    button {
+      background: #4285f4;
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      margin-right: 10px;
+      margin-bottom: 10px;
+    }
+    button:hover { background: #3367d6; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .success { color: #0f9d58; }
+    .error { color: #db4437; }
+    .warning { color: #f4b400; }
+    .log-output {
+      background: #1e1e1e;
+      color: #d4d4d4;
+      padding: 15px;
+      border-radius: 4px;
+      font-family: 'Consolas', 'Monaco', monospace;
+      font-size: 13px;
+      max-height: 400px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+    }
+    .log-entry { margin-bottom: 8px; }
+    .log-time { color: #888; }
+    .log-success { color: #4ec9b0; }
+    .log-error { color: #f48771; }
+    .log-info { color: #9cdcfe; }
+    .instructions {
+      background: #fff3cd;
+      border-left: 4px solid #f4b400;
+      padding: 15px;
+      margin-bottom: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Group Lead Collector - Service Worker Test</h1>
+
+  <div class="instructions">
+    <strong>Instructions:</strong>
+    <ol>
+      <li>Open this file in Chrome (you can drag it into a Chrome window)</li>
+      <li>Open Chrome DevTools (F12) and go to the Console tab</li>
+      <li>Also open <code>chrome://extensions</code> in another tab</li>
+      <li>Click on "Service Worker" link under your extension to open its console</li>
+      <li>Run the tests below and check BOTH consoles for output</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Test 1: PING Test</h2>
+    <p>Tests basic connectivity between this page and the background service worker.</p>
+    <button onclick="testPing()">Send PING</button>
+    <button onclick="testPingMultiple()">Send 5 PINGs</button>
+  </div>
+
+  <div class="card">
+    <h2>Test 2: Auth Token Check</h2>
+    <p>Tests if the service worker can access chrome.storage and retrieve auth tokens.</p>
+    <button onclick="testAuthToken()">Check Auth Token</button>
+  </div>
+
+  <div class="card">
+    <h2>Test 3: Backend Health Check</h2>
+    <p>Tests if the service worker can make fetch requests to your backend.</p>
+    <button onclick="testBackendHealth()">Check Backend Health</button>
+  </div>
+
+  <div class="card">
+    <h2>Test 4: Extension ID</h2>
+    <p>Shows the extension ID (needed for some debugging).</p>
+    <button onclick="showExtensionId()">Show Extension ID</button>
+  </div>
+
+  <div class="card">
+    <h2>Log Output</h2>
+    <button onclick="clearLog()">Clear Log</button>
+    <div id="log" class="log-output">Waiting for test results...</div>
+  </div>
+
+  <script>
+    const logEl = document.getElementById('log');
+
+    function log(message, type = 'info') {
+      const time = new Date().toLocaleTimeString();
+      const typeClass = type === 'success' ? 'log-success' :
+                        type === 'error' ? 'log-error' : 'log-info';
+      const entry = document.createElement('div');
+      entry.className = 'log-entry';
+      entry.innerHTML = `<span class="log-time">[${time}]</span> <span class="${typeClass}">${message}</span>`;
+      logEl.appendChild(entry);
+      logEl.scrollTop = logEl.scrollHeight;
+      console.log(`[${type.toUpperCase()}]`, message);
+    }
+
+    function clearLog() {
+      logEl.innerHTML = '';
+      log('Log cleared', 'info');
+    }
+
+    // Check if running as extension page or regular page
+    function checkContext() {
+      if (typeof chrome === 'undefined') {
+        log('ERROR: chrome API not available. Open this from extension context.', 'error');
+        return false;
+      }
+      if (!chrome.runtime) {
+        log('ERROR: chrome.runtime not available', 'error');
+        return false;
+      }
+      if (!chrome.runtime.sendMessage) {
+        log('ERROR: chrome.runtime.sendMessage not available', 'error');
+        return false;
+      }
+      return true;
+    }
+
+    async function testPing() {
+      if (!checkContext()) return;
+
+      log('Sending PING to service worker...');
+
+      const startTime = Date.now();
+
+      try {
+        const response = await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            reject(new Error('PING timeout after 5 seconds'));
+          }, 5000);
+
+          chrome.runtime.sendMessage({ type: 'PING' }, (response) => {
+            clearTimeout(timeout);
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve(response);
+            }
+          });
+        });
+
+        const elapsed = Date.now() - startTime;
+        log(`PONG received in ${elapsed}ms: ${JSON.stringify(response)}`, 'success');
+
+      } catch (error) {
+        log(`PING failed: ${error.message}`, 'error');
+        log('Check if extension is loaded and service worker is active', 'error');
+      }
+    }
+
+    async function testPingMultiple() {
+      if (!checkContext()) return;
+
+      log('Sending 5 PINGs in parallel...');
+
+      const promises = [];
+      for (let i = 0; i < 5; i++) {
+        promises.push(new Promise((resolve) => {
+          const start = Date.now();
+          chrome.runtime.sendMessage({ type: 'PING' }, (response) => {
+            const elapsed = Date.now() - start;
+            if (chrome.runtime.lastError) {
+              resolve({ index: i, error: chrome.runtime.lastError.message });
+            } else {
+              resolve({ index: i, response, elapsed });
+            }
+          });
+        }));
+      }
+
+      const results = await Promise.all(promises);
+      results.forEach(r => {
+        if (r.error) {
+          log(`PING ${r.index + 1}: FAILED - ${r.error}`, 'error');
+        } else {
+          log(`PING ${r.index + 1}: OK in ${r.elapsed}ms`, 'success');
+        }
+      });
+    }
+
+    async function testAuthToken() {
+      if (!checkContext()) return;
+
+      log('Requesting auth token from service worker...');
+
+      try {
+        const response = await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            reject(new Error('Timeout after 5 seconds'));
+          }, 5000);
+
+          chrome.runtime.sendMessage({ type: 'GET_AUTH_TOKEN' }, (response) => {
+            clearTimeout(timeout);
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve(response);
+            }
+          });
+        });
+
+        if (response.success && response.token) {
+          log(`Auth token found: ${response.token.substring(0, 20)}...`, 'success');
+        } else if (response.success && !response.token) {
+          log('No auth token stored (user not logged in)', 'info');
+        } else {
+          log(`Auth token check failed: ${response.error}`, 'error');
+        }
+
+      } catch (error) {
+        log(`Auth token request failed: ${error.message}`, 'error');
+      }
+    }
+
+    async function testBackendHealth() {
+      if (!checkContext()) return;
+
+      log('Checking backend health via service worker...');
+
+      try {
+        const response = await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            reject(new Error('Timeout after 10 seconds'));
+          }, 10000);
+
+          chrome.runtime.sendMessage({ type: 'CHECK_BACKEND_HEALTH' }, (response) => {
+            clearTimeout(timeout);
+            if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+            } else {
+              resolve(response);
+            }
+          });
+        });
+
+        if (response.reachable) {
+          log(`Backend is reachable: ${JSON.stringify(response.data)}`, 'success');
+        } else {
+          log(`Backend not reachable: ${response.error}`, 'error');
+          log('Make sure your backend server is running on localhost:5000', 'info');
+        }
+
+      } catch (error) {
+        log(`Backend health check failed: ${error.message}`, 'error');
+      }
+    }
+
+    function showExtensionId() {
+      if (!checkContext()) return;
+
+      if (chrome.runtime.id) {
+        log(`Extension ID: ${chrome.runtime.id}`, 'success');
+      } else {
+        log('Extension ID not available (not running in extension context)', 'error');
+      }
+    }
+
+    // Initial check
+    log('Test page loaded');
+    if (checkContext()) {
+      log(`Extension context detected. ID: ${chrome.runtime.id || 'N/A'}`);
+      log('Click the buttons above to run tests');
+    }
+  </script>
+</body>
+</html>
